@@ -19,8 +19,11 @@ const FAST_RETRY_ACTIONS = new Set([
   'getExperimentStatus', 'getTest', 'submitTest', 'submitPractice', 'getPracticeProgress',
   'getDeptReport', 'getPendingOJTTasks', 'getDeptMandatory', 'getDepartments', 'completeCourse'
 ]);
-const REQUEST_TIMEOUT_MS = 25000;
-const MAX_STALL_RETRIES = 1;
+// 2026/12/03 正式站實測：低負載時也有約 1/3 請求卡在 Google 入口（沒進到程式、執行紀錄查無），
+// 正常請求 1–5 秒就回。所以改成等 12 秒就放棄、最多重送 2 次（原本 25 秒、1 次，
+// 兩次都卡到時同仁要乾等近 1 分鐘再看到「伺服器連線失敗」）。
+const REQUEST_TIMEOUT_MS = 12000;
+const MAX_STALL_RETRIES = 2;
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
