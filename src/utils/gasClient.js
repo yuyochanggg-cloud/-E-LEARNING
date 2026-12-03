@@ -24,6 +24,18 @@ const MAX_STALL_RETRIES = 1;
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+// 後端 _requireSession 只會回這兩種訊息
+const SESSION_ERROR_PATTERN = /逾期|身分驗證/;
+let reloggingIn = false; // 同時有好幾支 API 逾期時只處理一次
+function forceRelogin(message) {
+  if (reloggingIn) return;
+  reloggingIn = true;
+  localStorage.removeItem('cloud_academy_user');
+  localStorage.removeItem('cloud_academy_token');
+  alert(message || '登入已逾期，請重新登入');
+  window.location.reload();
+}
+
 async function sendOnce(action, payload, timeoutMs) {
   const controller = timeoutMs ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -47,7 +59,13 @@ export const gasClient = {
   // 🔒 帶 session token 的 POST（自動從 localStorage 讀取）
   securePost: async (action, payload = {}) => {
     const token = localStorage.getItem('cloud_academy_token') || '';
-    return gasClient.post(action, { ...payload, sessionToken: token });
+    const res = await gasClient.post(action, { ...payload, sessionToken: token });
+    // 登入逾期（後端 6 小時）：任何頁面都要登出回登入頁，不能只跳錯誤訊息停在原地。
+    // bootstrap 例外：App.jsx 會先重試（剛登入時 token 偶爾還沒生效）再自己登出。
+    if (action !== 'bootstrap' && res && res.status === 'error' && SESSION_ERROR_PATTERN.test(res.message || '')) {
+      forceRelogin(res.message);
+    }
+    return res;
   },
 
   post: async (action, payload = {}) => {
