@@ -39,9 +39,59 @@ function forceRelogin(message) {
   window.location.reload();
 }
 
-async function sendOnce(action, payload, timeoutMs) {
-  const controller = timeoutMs ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+// 讀取類動作：卡在 Google 入口的請求等再久也不會回來，與其等逾時再重送，
+// 不如 5 秒沒回就「再平行送一個」，先回來的就用（最多同時 4 個）。
+// 正常 1–5 秒就回，多數情況只送一次；卡住時同仁多等約 5 秒而不是 12 秒以上。
+// 寫入類（交卷、回報、完課）不平行送，避免同時寫兩次，仍走下面的逐次重送。
+const HEDGE_ACTIONS = new Set([
+  'verifyLogin', 'bootstrap', 'getCourses', 'getCourseDetail', 'getProgress',
+  'getExperimentStatus', 'getTest', 'getPracticeProgress',
+  'getDeptReport', 'getPendingOJTTasks', 'getDeptMandatory', 'getDepartments'
+]);
+const HEDGE_DELAY_MS = 5000;
+const HEDGE_MAX = 4; // 正式站卡住率 30–50% 時，4 個全卡約 2–3%
+const HEDGE_TIMEOUT_MS = 20000;
+
+function hedgedSend(action, payload) {
+  return new Promise((resolve, reject) => {
+    const controllers = [];
+    let failed = 0;
+    let settled = false;
+    let lastErr;
+    let hedgeTimer;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hedgeTimer);
+      controllers.forEach(c => c.abort()); // 其他還在路上的就不等了
+      fn(value);
+    };
+    const launch = () => {
+      if (settled || controllers.length >= HEDGE_MAX) return;
+      const controller = new AbortController();
+      controllers.push(controller);
+      sendOnce(action, payload, HEDGE_TIMEOUT_MS, controller.signal)
+        .then(result => finish(resolve, result))
+        .catch(err => {
+          lastErr = err;
+          failed++;
+          if (failed >= HEDGE_MAX) finish(reject, lastErr);
+          else if (failed === controllers.length) { clearTimeout(hedgeTimer); launch(); scheduleNext(); } // 全部失敗就馬上補一個
+        });
+    };
+    const scheduleNext = () => {
+      clearTimeout(hedgeTimer);
+      if (controllers.length < HEDGE_MAX) hedgeTimer = setTimeout(() => { launch(); scheduleNext(); }, HEDGE_DELAY_MS);
+    };
+    launch();
+    scheduleNext();
+  });
+}
+
+async function sendOnce(action, payload, timeoutMs, outerSignal) {
+  const controller = (timeoutMs || outerSignal) ? new AbortController() : null;
+  const timer = timeoutMs ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  if (outerSignal) outerSignal.addEventListener('abort', () => controller.abort());
   try {
     const response = await fetch(GAS_WEB_APP_URL, {
       method: 'POST',
@@ -78,10 +128,12 @@ export const gasClient = {
       for (let attempt = 0; attempt <= MAX_LOCK_RETRIES; attempt++) {
         let result;
         try {
-          result = await sendOnce(action, payload, fast ? REQUEST_TIMEOUT_MS : 0);
+          result = HEDGE_ACTIONS.has(action)
+            ? await hedgedSend(action, payload)
+            : await sendOnce(action, payload, fast ? REQUEST_TIMEOUT_MS : 0);
         } catch (err) {
           // 逾時、連線失敗、HTTP 500：名單內的動作重送一次，其他照舊丟給呼叫端處理
-          if (fast && stallRetries < MAX_STALL_RETRIES) {
+          if (fast && !HEDGE_ACTIONS.has(action) && stallRetries < MAX_STALL_RETRIES) {
             stallRetries++;
             attempt--; // 這次不算排隊重試的次數
             await sleep(500 + Math.random() * 1500); // 稍微錯開，避免大家同一瞬間又一起重送
