@@ -1461,6 +1461,83 @@ function PasswordResetPanel({ userId }) {
   );
 }
 
+// 系統管理中心「目前上線」：近 N 分鐘有在系統裡動作的人（後端只記帶登入的請求，不送心跳）
+function OnlineUsersPanel({ userId }) {
+  const [minutes, setMinutes] = useState(5);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const load = async (m = minutes) => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await gasClient.securePost('getOnlineUsers', { requestUserId: userId, minutes: m });
+      if (res.status === 'success') setData(res.data);
+      else setError(res.message || '讀取失敗');
+    } catch (e) {
+      setError('伺服器連線失敗，請稍後再試');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(minutes); }, [minutes]);
+
+  const fmtTime = ms => new Date(ms).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <div className="text-sm text-slate-500">近 {minutes} 分鐘有動作的人</div>
+          <div className="text-4xl font-bold text-blue-700">{data ? data.count : '–'}<span className="text-base font-medium text-slate-500 ml-1">人</span></div>
+        </div>
+        <div className="flex items-center gap-2">
+          <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}
+            className="border border-slate-200 rounded-lg px-3 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-300">
+            {[5, 10, 30].map(m => <option key={m} value={m}>近 {m} 分鐘</option>)}
+          </select>
+          <button onClick={() => load()} disabled={loading}
+            className="px-3 py-1.5 text-sm font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg disabled:opacity-50">
+            {loading ? '更新中…' : '重新整理'}
+          </button>
+        </div>
+      </div>
+      <p className="text-xs text-slate-500 mb-4">
+        以「最後一次在系統裡操作」計算（開頁面、看課程、交卷、回報練習等）。一直停在同一頁、只在 AI 對練視窗裡打字的人不會被算到，所以人數可能偏低。
+        {data && <> 更新時間 {fmtTime(data.checkedAt)}。</>}
+      </p>
+      {error && <p className="text-sm text-red-600 mb-3">{error}</p>}
+      {data && data.users.length === 0 && <p className="text-sm text-slate-500 py-6 text-center">目前沒有人在線上。</p>}
+      {data && data.users.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-slate-500 border-b border-slate-200">
+                <th className="py-2 pr-3 font-medium">姓名</th>
+                <th className="py-2 pr-3 font-medium">工號</th>
+                <th className="py-2 pr-3 font-medium">部門</th>
+                <th className="py-2 font-medium whitespace-nowrap">最後動作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.users.map(u => (
+                <tr key={u.userId} className="border-b border-slate-100">
+                  <td className="py-2 pr-3 text-slate-800">{u.name || '（未知）'}</td>
+                  <td className="py-2 pr-3 text-slate-600">{u.userId}</td>
+                  <td className="py-2 pr-3 text-slate-600">{u.dept}</td>
+                  <td className="py-2 text-slate-600 whitespace-nowrap">{fmtTime(u.lastSeen)}（{u.minutesAgo === 0 ? '剛剛' : `${u.minutesAgo} 分鐘前`}）</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ManagerDashboard({ onBack, userProfile, courses }) {
   const isSupervisor = userProfile?.role === 'supervisor'; // 督導：唯讀，只看 AI 對練進度
   const [activeTab, setActiveTab] = useState(isSupervisor ? 'practice' : 'ojt');
@@ -1592,7 +1669,7 @@ function ManagerDashboard({ onBack, userProfile, courses }) {
     { key: 'report',   label: '部門學習狀況' },
     { key: 'settings', label: '必修課設定' },
     ...(showPractice ? [{ key: 'practice', label: 'AI 對練進度' }] : []),
-    ...(isAdmin ? [{ key: 'password', label: '密碼重設' }] : []),
+    ...(isAdmin ? [{ key: 'password', label: '密碼重設' }, { key: 'online', label: '目前上線' }] : []),
   ];
 
   return (
@@ -1608,7 +1685,7 @@ function ManagerDashboard({ onBack, userProfile, courses }) {
       </div>
 
       {/* admin 部門選擇 */}
-      {isAdmin && activeTab !== 'practice' && activeTab !== 'password' && (
+      {isAdmin && activeTab !== 'practice' && activeTab !== 'password' && activeTab !== 'online' && (
         <div className="mb-4 flex items-center gap-3">
           <span className="text-sm text-slate-500 font-medium">查看部門：</span>
           <select value={selectedDept} onChange={e => setSelectedDept(e.target.value)}
@@ -1622,7 +1699,7 @@ function ManagerDashboard({ onBack, userProfile, courses }) {
       )}
 
       {/* Tabs */}
-      <div className="flex gap-1 mb-6 bg-slate-100 p-1 rounded-xl w-fit">
+      <div className="flex flex-wrap gap-1 mb-6 bg-slate-100 p-1 rounded-xl w-fit">
         {tabs.map(t => (
           <button key={t.key} onClick={() => setActiveTab(t.key)}
             className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
@@ -1636,8 +1713,9 @@ function ManagerDashboard({ onBack, userProfile, courses }) {
       {/* Loading */}
       {activeTab === 'practice' && <PracticeProgressView state={practice} onReload={reloadPractice} />}
       {activeTab === 'password' && isAdmin && <PasswordResetPanel userId={userId} />}
+      {activeTab === 'online' && isAdmin && <OnlineUsersPanel userId={userId} />}
 
-      {isLoading && activeTab !== 'practice' && activeTab !== 'password' && (
+      {isLoading && activeTab !== 'practice' && activeTab !== 'password' && activeTab !== 'online' && (
         <div className="flex justify-center py-16">
           <div className="w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin" />
         </div>

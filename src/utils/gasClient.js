@@ -46,7 +46,7 @@ function forceRelogin(message) {
 const HEDGE_ACTIONS = new Set([
   'verifyLogin', 'bootstrap', 'getCourses', 'getCourseDetail', 'getProgress',
   'getExperimentStatus', 'getTest', 'getPracticeProgress',
-  'getDeptReport', 'getPendingOJTTasks', 'getDeptMandatory', 'getDepartments'
+  'getDeptReport', 'getPendingOJTTasks', 'getDeptMandatory', 'getDepartments', 'getOnlineUsers'
 ]);
 const HEDGE_DELAY_MS = 5000;
 const HEDGE_MAX = 4; // 正式站卡住率 30–50% 時，4 個全卡約 2–3%
