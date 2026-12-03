@@ -178,3 +178,9 @@
 - 接手 session 的開場指令固定為：「讀 C:\Users\User\LxProjects\lx-elearning\HANDOFF.md，從第 5 節第一個動作開始」——接手模型不需要讀任何歷史對話
 - 任務完成即刪 HANDOFF.md（可重用的教訓先蒸餾進 memory）；它是拋棄式紀錄，不是長期文件
 - **11/27 開放週（使用者要求：還沒有教材的 6 款前兩週先不派）**：`實驗_品項` 新增選填欄「開放週」（空白＝第 1 週；依欄名讀，位置不限）。`_expComputeState` 派新款時排除開放週大於本週的款；已練過第 1 次的第 2 次不受影響；總目標、店長／督導進度、月報都不變（未完成品項照列）。要延後的款：SC-K3、TY-M1、TY-M4、GH-K4、YC-K1、YC-K3 填 3（第 3 週＝12/14 起）。教材提早好就改成 1。stagingSmokeExperiment 新增 3 項 → 49/49（跑完已 setupViewDemo）；node 模擬 8 週：前兩週沒派到延後款、16/16 完成。staging GAS @28。**11/27 已上正式 @67**（線上程式碼.js／Experiment.js 與 HEAD 相同；gas_safe_push 只改 Experiment.js；@66→@67；未登入呼叫回「登入已逾期」；退版 `-V 66`）。**正式「實驗_品項」由使用者手動加「開放週」欄並填 3**；沒加之前行為與原本相同。改完要即時生效可跑 `expClearCache`（否則最多 5 分鐘）。
+- **12/03 手機對練＋連線卡頓＋上線人數（使用者回報：手機看不到「重置對話」、很卡、跳「伺服器連線失敗」、登入逾期不跳回登入頁）**：
+  - 重置對話：外部對練 widget（altatech）寬度 < 約 360px 時右上角重置鍵被擠出畫面。`BotFrame`（Experiment.jsx）容器 < 360px 時 iframe 以 360px 排版再等比例縮小。commit 51ba94d。
+  - 登入逾期：原本只有 bootstrap 會登出回登入頁，其他 ~25 支 API 只跳訊息。改在 `gasClient.securePost` 統一處理（bootstrap 例外，App.jsx 自己重試）。commit 8c96d26。
+  - 連線卡頓根因（查證）：正式 GAS 約 30–50% 請求卡在 Google 入口（連 unknown action／GET 都卡、執行紀錄查無、staging 同時段 0%；正式與 staging 的 appsscript.json 幾乎相同、無外部程式庫；連 Apps Script「管理部署作業」視窗都載不出來）。**原因在 Google 端，未解**。前端緩解：讀取類 API 5 秒沒回就平行再送、先回先用、最多 4 個（`HEDGE_ACTIONS`）；寫入類維持 12 秒逾時、最多重送 2 次。commit be89ffc、6778395。若仍常失敗，下一步可試「另建新正式部署換網址」對照（會動正式網址，需使用者同意）。
+  - 上線人數：`_requireSession` 通過時 `_touchOnline` 記每人最後動作時間（CacheService `online_last_seen`，同人 60 秒寫一次、保留 30 分鐘、非原子可能漏記一筆）；`getOnlineUsers` 限 admin；系統管理中心新增「目前上線」分頁（近 5/10/30 分鐘）。不送心跳，只停在對練 iframe 的人不算。staging @29 以 stagingIssueTokens 實測：admin 看到 4 人、manager／supervisor「權限不足」、冒用「身分驗證失敗」。commit a2fbba5。
+  - **12/03 已上正式**：線上程式碼.js／Experiment.js 與 a2fbba5^ 一字不差；gas_safe_push 只改程式碼.js → 版本 68、部署 @67→@68（退版 `clasp update-deployment AKfycbxTcxKo... -V 67`）；未登入呼叫 getOnlineUsers 回「登入已逾期」。前端 Vercel bundle index-CSshPJBq.js。正式 admin 畫面未用真實帳號實走。
