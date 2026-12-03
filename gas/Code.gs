@@ -287,34 +287,28 @@ function _requireSession(sessionToken, expectedUserId) {
 
 // ------------------------------------------------------------
 // 上線人數：每個帶登入的請求記下「這個人最後一次動作的時間」（不另外送心跳，不加請求量）
-// CacheService 一個 key 存 {工號: 毫秒時間}，保留 30 分鐘內的紀錄。
-// 已知取捨：讀→改→寫不是原子操作，多人同一瞬間動作可能漏記一筆；
-// 同一人 60 秒內只寫一次，漏掉的下一次動作就會補上，對「近 5 分鐘人數」影響很小。
+// CacheService 每人一個 key（seen_工號＝毫秒時間，30 分鐘後自動消失），查詢時用 Users 名單一次 getAll。
+// 每人各寫各的，30 人同一瞬間動作也不會互相覆蓋（12/03 staging 實測：原本共用一個 key，30 人同時漏記 1 人）。
 // ------------------------------------------------------------
-const ONLINE_CACHE_KEY = 'online_last_seen';
-const ONLINE_KEEP_MS = 30 * 60 * 1000;
-const ONLINE_TOUCH_GAP_MS = 60 * 1000;
-
-function _readOnlineMap() {
-  try {
-    return JSON.parse(CacheService.getScriptCache().get(ONLINE_CACHE_KEY) || '{}') || {};
-  } catch (e) {
-    return {};
-  }
-}
+const ONLINE_KEY_PREFIX = 'seen_';
+const ONLINE_KEEP_SEC = 30 * 60;
 
 function _touchOnline(userId) {
   try {
-    const uid = String(userId).trim();
-    const now = Date.now();
-    const map = _readOnlineMap();
-    if (map[uid] && now - map[uid] < ONLINE_TOUCH_GAP_MS) return;
-    map[uid] = now;
-    Object.keys(map).forEach(k => { if (now - map[k] > ONLINE_KEEP_MS) delete map[k]; });
-    CacheService.getScriptCache().put(ONLINE_CACHE_KEY, JSON.stringify(map), 21600);
+    CacheService.getScriptCache().put(ONLINE_KEY_PREFIX + String(userId).trim(), String(Date.now()), ONLINE_KEEP_SEC);
   } catch (e) {
     // 只是輔助資訊，寫不進去也不能影響原本的請求
   }
+}
+
+function _readOnlineMap(userIds) {
+  const cache = CacheService.getScriptCache();
+  const map = {};
+  for (let i = 0; i < userIds.length; i += 100) {
+    const got = cache.getAll(userIds.slice(i, i + 100).map(id => ONLINE_KEY_PREFIX + id));
+    Object.keys(got).forEach(k => { map[k.slice(ONLINE_KEY_PREFIX.length)] = Number(got[k]); });
+  }
+  return map;
 }
 
 // 系統管理中心「目前上線」：只有 admin 可查
@@ -325,13 +319,13 @@ function getOnlineUsers({ requestUserId, sessionToken, minutes }) {
 
   const windowMin = Math.min(Math.max(Number(minutes) || 5, 1), 30);
   const now = Date.now();
-  const map = _readOnlineMap();
   const { cols, rows } = _readSheet(getSheet(SHEET_NAMES.USERS));
   const info = {};
   for (let i = 1; i < rows.length; i++) {
     const id = String(rows[i][cols.UserId]).trim();
     if (id) info[id] = { name: String(rows[i][cols.Name] || ''), dept: String(rows[i][cols.Department] || ''), role: String(rows[i][cols.Role] || '') };
   }
+  const map = _readOnlineMap(Object.keys(info));
   const users = Object.keys(map)
     .filter(id => now - map[id] <= windowMin * 60 * 1000)
     .map(id => ({ userId: id, name: (info[id] || {}).name || '', dept: (info[id] || {}).dept || '', role: (info[id] || {}).role || '', lastSeen: map[id], minutesAgo: Math.floor((now - map[id]) / 60000) }))
