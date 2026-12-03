@@ -182,8 +182,38 @@ function BotPanel({ bot, onClose }) {
         <button onClick={onClose} className="text-sm font-bold text-indigo-700 hover:underline shrink-0">收起</button>
       </div>
       {bot.url
-        ? <iframe key={bot.id} src={bot.url} title={`AI 對練：${bot.name}`} allow="microphone" className="w-full h-[640px] bg-white" />
+        ? <BotFrame key={bot.id} url={bot.url} title={`AI 對練：${bot.name}`} />
         : <p className="p-5 text-sm text-slate-500 bg-white">這個品項的 AI 對練還在準備中。</p>}
+    </div>
+  );
+}
+
+// 對練機器人（外部嵌入視窗）寬度不到約 360px 時，右上角「重置對話」會被擠出畫面。
+// 手機上容器較窄：iframe 仍以 360px 排版，再等比例縮小塞進容器。
+const BOT_MIN_WIDTH = 360;
+const BOT_HEIGHT = 640;
+function BotFrame({ url, title }) {
+  const ref = useRef(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const scale = width && width < BOT_MIN_WIDTH ? width / BOT_MIN_WIDTH : 1;
+  return (
+    <div ref={ref} className="w-full overflow-hidden bg-white" style={{ height: BOT_HEIGHT * scale }}>
+      <iframe
+        src={url}
+        title={title}
+        allow="microphone"
+        className="bg-white block"
+        style={scale < 1
+          ? { width: BOT_MIN_WIDTH, height: BOT_HEIGHT, transform: `scale(${scale})`, transformOrigin: 'top left' }
+          : { width: '100%', height: BOT_HEIGHT }}
+      />
     </div>
   );
 }
