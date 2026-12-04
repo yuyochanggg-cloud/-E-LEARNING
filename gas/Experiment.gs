@@ -1235,6 +1235,7 @@ function _expTextTable(head, rows) {
 
 function _expPersonStatus(p) {
   if (p.allDone) return '✓ 全部練完';
+  if (!p.expected) return '尚未判斷（第 1 週結束後開始計算）';
   return p.onTrack ? '✓ 達標' : `落後 ${p.behind} 次`;
 }
 
@@ -1255,7 +1256,7 @@ function _expBuildReport(now, from, to) {
     ? `這是這一期（${_fmtDay(cfg.start)} 起共 ${cfg.totalWeeks} 週）的最終結果。`
     : `目前是第 ${d.weekNo} 週（共 ${cfg.totalWeeks} 週）。`;
   const expectedNow = d.stores.length ? d.stores[0].expected : 0;
-  const rule = `進度怎麼算：每週練 ${cfg.perWeek} 次、每個品項練 ${cfg.perItem} 次；「達標」＝累計完成次數 ≥ 每週 ${cfg.perWeek} 次 × 已過週數（目前應完成 ${expectedNow} 次）。上一週沒練滿的次數，可以在這一週補。`;
+  const rule = `進度怎麼算：每週練 ${cfg.perWeek} 次、每個品項練 ${cfg.perItem} 次；「達標」＝累計完成次數 ≥ 每週 ${cfg.perWeek} 次 × 已過週數（${expectedNow ? `目前應完成 ${expectedNow} 次` : '第 1 週結束後開始計算'}）。上一週沒練滿的次數，可以在這一週補。`;
   const foot = `<p style="color:#64748b;font-size:13px">${_expEsc(rule)}</p>`
     + `<p>即時進度：<a href="${url}">良興雲端學院</a> → 主管審核中心 → AI 對練進度</p>`
     + '<p style="color:#94a3b8;font-size:12px">本信由系統每月 25 日自動寄出。</p>';
@@ -1276,7 +1277,7 @@ function _expBuildReport(now, from, to) {
   const mails = [];
   const storeHead = ['人數', '區間內正式練習', '區間內自主練習', '累計人均完成', '進度達標', '全部練完', '前測已交', '後測已交'];
   const storeRow = s => [`${s.headcount} 人`, `${s.periodFormal} 次`, `${s.periodSelf} 次`, `${s.avgDone} / ${s.target}`,
-    `${s.onTrack} / ${s.headcount}`, `${s.allDone} / ${s.headcount}`, `${s.preDone} / ${s.headcount}`, `${s.postDone} / ${s.headcount}`];
+    s.expected ? `${s.onTrack} / ${s.headcount}` : '—', `${s.allDone} / ${s.headcount}`, `${s.preDone} / ${s.headcount}`, `${s.postDone} / ${s.headcount}`];
   const personHead = ['姓名', '區間內正式', '累計完成', '狀態', '還沒練滿的品項', '自主練習（累計）'];
 
   d.stores.forEach(s => {
@@ -1294,12 +1295,12 @@ function _expBuildReport(now, from, to) {
   const rate = s => s.headcount ? Math.round(s.onTrack / s.headcount * 100) : 0;
   const allHead = ['門市', '人數', '區間內正式練習', '區間內自主練習', '累計人均完成', '達標率', '全部練完', '前測已交', '後測已交'];
   const allRows = d.stores.slice().sort((x, y) => rate(x) - rate(y)).map(s => [
-    (s.avgDone < s.expected ? '⚠ ' : '') + s.store, s.headcount, s.periodFormal, s.periodSelf, `${s.avgDone} / ${s.target}`,
-    `${rate(s)}%（${s.onTrack}/${s.headcount}）`, s.allDone, s.preDone, s.postDone]);
+    (s.expected > 0 && s.avgDone < s.expected ? '⚠ ' : '') + s.store, s.headcount, s.periodFormal, s.periodSelf, `${s.avgDone} / ${s.target}`,
+    s.expected ? `${rate(s)}%（${s.onTrack}/${s.headcount}）` : '—', s.allDone, s.preDone, s.postDone]);
   const tot = f => d.stores.reduce((x, s) => x + f(s), 0);
   const n = tot(s => s.headcount);
   allRows.push(['合計', n, tot(s => s.periodFormal), tot(s => s.periodSelf), '',
-    n ? `${Math.round(tot(s => s.onTrack) / n * 100)}%（${tot(s => s.onTrack)}/${n}）` : '-',
+    n && expectedNow ? `${Math.round(tot(s => s.onTrack) / n * 100)}%（${tot(s => s.onTrack)}/${n}）` : '—',
     tot(s => s.allDone), tot(s => s.preDone), tot(s => s.postDone)]);
   const intro = `督導您好：以下是 ${label} 各門市的 AI 門市對練統計（依達標率由低到高排列）。${where}`;
   // 收件人＝督導＋「實驗_設定」的月報副本（去重）；副本格式錯的列在「沒填信箱」讓寄件紀錄看得到

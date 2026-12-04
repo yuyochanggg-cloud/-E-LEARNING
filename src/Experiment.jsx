@@ -487,8 +487,12 @@ export function usePracticeProgress(userId) {
 
 const rateOf = s => (s.headcount ? Math.round(s.onTrack / s.headcount * 100) : 0);
 
+// 應完成＝每週次數 × 「已結束」的週數。第 1 週還沒結束時是 0，人人都會算達標，所以先不判斷達標／落後
+const NOT_JUDGED_TEXT = '第 1 週結束後開始計算';
+
 function StatusBadge({ p }) {
   if (p.allDone) return <span className="px-2 py-0.5 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-700 whitespace-nowrap">全部練完</span>;
+  if (!p.expected) return <span className="px-2 py-0.5 rounded-lg text-xs font-bold bg-slate-100 text-slate-500 whitespace-nowrap">尚未判斷</span>;
   if (p.onTrack) return <span className="px-2 py-0.5 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 whitespace-nowrap">✓ 達標</span>;
   return <span className="px-2 py-0.5 rounded-lg text-xs font-bold bg-red-50 text-red-700 whitespace-nowrap">落後 {p.behind} 次</span>;
 }
@@ -497,7 +501,9 @@ function StoreDetail({ store, people, d }) {
   const running = d.phase === 'running';
   const cards = [
     { label: '人數', value: `${store.headcount}`, unit: '人' },
-    { label: '進度達標', value: `${store.onTrack}/${store.headcount}`, unit: '人', warn: store.onTrack < store.headcount },
+    store.expected > 0
+      ? { label: '進度達標', value: `${store.onTrack}/${store.headcount}`, unit: '人', warn: store.onTrack < store.headcount }
+      : { label: '進度達標', value: '—', unit: '', note: NOT_JUDGED_TEXT },
     running ? { label: '本週已練滿', value: `${store.weekMet}/${store.headcount}`, unit: '人' } : { label: '後測已交', value: `${store.postDone}/${store.headcount}`, unit: '人' },
     { label: '全部練完', value: `${store.allDone}/${store.headcount}`, unit: '人' }
   ];
@@ -508,6 +514,7 @@ function StoreDetail({ store, people, d }) {
           <div key={c.label} className="bg-white border border-slate-200 rounded-2xl p-4 text-center">
             <p className="text-xs text-slate-500 mb-1">{c.label}</p>
             <p className={`text-2xl font-extrabold ${c.warn ? 'text-amber-600' : 'text-slate-800'}`}>{c.value}<span className="text-sm font-normal text-slate-500 ml-1">{c.unit}</span></p>
+            {c.note && <p className="text-xs text-slate-500 mt-1">{c.note}</p>}
           </div>
         ))}
       </div>
@@ -531,9 +538,9 @@ function StoreDetail({ store, people, d }) {
                 </div>
                 <div className="mt-2 flex items-center gap-3">
                   <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                    <div className={`h-full rounded-full ${p.onTrack ? 'bg-emerald-400' : 'bg-amber-400'}`} style={{ width: `${p.target ? Math.round(p.formalDone / p.target * 100) : 0}%` }} />
+                    <div className={`h-full rounded-full ${!p.expected ? 'bg-blue-300' : p.onTrack ? 'bg-emerald-400' : 'bg-amber-400'}`} style={{ width: `${p.target ? Math.round(p.formalDone / p.target * 100) : 0}%` }} />
                   </div>
-                  <span className="text-xs text-slate-600 whitespace-nowrap">累計 {p.formalDone}/{p.target}（應完成 {p.expected}）</span>
+                  <span className="text-xs text-slate-600 whitespace-nowrap">累計 {p.formalDone}/{p.target}{p.expected ? `（應完成 ${p.expected}）` : ''}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
                   <span className={`px-2 py-0.5 rounded border ${p.pre ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>前測{p.pre ? '已交' : '未交'}</span>
@@ -571,7 +578,9 @@ export function PracticeProgressView({ state, onReload }) {
         <p>
           <b className="text-slate-800">{phaseText}</b>｜{d.startDate}–{d.endDate}｜「本月」＝{d.periodFrom} 起
           <br className="md:hidden" />
-          <span className="text-slate-500 md:ml-2">達標＝累計完成 ≥ 每週 {d.perWeek} 次 × 已過週數（目前應完成 {expected} 次）</span>
+          <span className="text-slate-500 md:ml-2">{expected
+            ? `達標＝累計完成 ≥ 每週 ${d.perWeek} 次 × 已過週數（目前應完成 ${expected} 次）`
+            : '達標要等第 1 週結束才開始計算（上週沒練滿可在下週補）；這週先看「本週已練滿」'}</span>
         </p>
         <button onClick={onReload} disabled={state.loading} className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-sm font-medium disabled:opacity-50">
           {state.loading ? '更新中…' : '重新整理'}
@@ -588,12 +597,12 @@ export function PracticeProgressView({ state, onReload }) {
               {d.stores.slice().sort((x, y) => rateOf(x) - rateOf(y)).map(s => (
                 <tr key={s.store} onClick={() => setSelected(s.store)}
                   className={`cursor-pointer hover:bg-blue-50 ${current?.store === s.store ? 'bg-blue-50' : ''}`}>
-                  <td className="px-3 py-2 font-semibold text-slate-800 whitespace-nowrap">{s.avgDone < s.expected && <span title="人均完成低於應有進度" className="text-amber-500">⚠ </span>}{s.store}</td>
+                  <td className="px-3 py-2 font-semibold text-slate-800 whitespace-nowrap">{s.expected > 0 && s.avgDone < s.expected && <span title="人均完成低於應有進度" className="text-amber-500">⚠ </span>}{s.store}</td>
                   <td className="px-3 py-2">{s.headcount}</td>
                   <td className="px-3 py-2">{s.periodFormal}</td>
                   <td className="px-3 py-2">{s.periodSelf}</td>
                   <td className="px-3 py-2 whitespace-nowrap">{s.avgDone}/{s.target}</td>
-                  <td className="px-3 py-2 whitespace-nowrap">{rateOf(s)}%（{s.onTrack}/{s.headcount}）</td>
+                  <td className="px-3 py-2 whitespace-nowrap">{s.expected ? `${rateOf(s)}%（${s.onTrack}/${s.headcount}）` : '—'}</td>
                   <td className="px-3 py-2">{s.allDone}</td>
                   <td className="px-3 py-2">{s.preDone}</td>
                   <td className="px-3 py-2">{s.postDone}</td>
