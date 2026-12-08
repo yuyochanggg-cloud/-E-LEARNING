@@ -190,6 +190,7 @@ function BotPanel({ bot, onClose }) {
 
 // 對練機器人（外部嵌入視窗）寬度不到約 360px 時，右上角「重置對話」會被擠出畫面。
 // 手機上容器較窄：iframe 仍以 360px 排版，再等比例縮小塞進容器。
+// iframe 用 absolute 脫離排版：否則縮小後它仍佔 360px 寬，會把卡片撐寬 → 容器變寬又取消縮小 → 來回切換，畫面瘋狂跳（12/08 手機回報）。
 const BOT_MIN_WIDTH = 360;
 const BOT_HEIGHT = 640;
 function BotFrame({ url, title }) {
@@ -204,12 +205,12 @@ function BotFrame({ url, title }) {
   }, []);
   const scale = width && width < BOT_MIN_WIDTH ? width / BOT_MIN_WIDTH : 1;
   return (
-    <div ref={ref} className="w-full overflow-hidden bg-white" style={{ height: BOT_HEIGHT * scale }}>
+    <div ref={ref} className="relative w-full overflow-hidden bg-white" style={{ height: BOT_HEIGHT * scale }}>
       <iframe
         src={url}
         title={title}
         allow="microphone"
-        className="bg-white block"
+        className="absolute top-0 left-0 bg-white block"
         style={scale < 1
           ? { width: BOT_MIN_WIDTH, height: BOT_HEIGHT, transform: `scale(${scale})`, transformOrigin: 'top left' }
           : { width: '100%', height: BOT_HEIGHT }}
