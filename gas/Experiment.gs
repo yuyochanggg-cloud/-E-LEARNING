@@ -1154,7 +1154,8 @@ function _expTeamData(now, from, to) {
       behind: Math.max(0, expected - st.formalDone), onTrack: st.formalDone >= expected, allDone: st.allDone,
       weekDone: phase === 'running' ? st.weekDone : 0, weekQuota: phase === 'running' ? st.weekQuota : 0,
       lack: its.filter(it => (st.count[it.id] || 0) < cfg.perItem).map(it => ({ name: it.name, count: st.count[it.id] || 0 })),
-      selfTotal: st.selfTotal
+      selfTotal: st.selfTotal,
+      lastWeekShort: st.allDone ? 0 : st.lastWeekShort // 上一週沒練滿的次數（只能在本週補）；全部練完的人不算
     });
     delete p.recs;
   });
@@ -1448,46 +1449,65 @@ function _expBuildWeekly(now) {
   const mgr = s => (managers[s] || []).join('、') || '（未設定）';
 
   const expectedNow = d.stores.length ? d.stores[0].expected : 0;
+  const tot = f => d.stores.reduce((x, s) => x + f(s), 0);
+  const n = tot(s => s.headcount);
+
+  // （一）上週缺額：只列還能在本週補的次數（最後一週就是檔期結束、補不回來）
+  const shortOf = s => d.people.filter(p => p.store === s && p.lastWeekShort > 0);
+  const shortSum = s => shortOf(s).reduce((x, p) => x + p.lastWeekShort, 0);
+  const shortHead = ['門市', '店長', '人數', '上週練滿', '缺額人數', '缺額合計次數'];
+  const shortSorted = d.stores.slice().sort((x, y) =>
+    shortOf(y.store).length - shortOf(x.store).length || shortSum(y.store) - shortSum(x.store));
+  const shortRows = shortSorted.map(s => [
+    (shortOf(s.store).length ? '⚠ ' : '') + s.store, mgr(s.store), s.headcount,
+    s.headcount - shortOf(s.store).length, shortOf(s.store).length, shortSum(s.store)]);
+  const shortPeople = tot(s => shortOf(s.store).length);
+  shortRows.push(['合計', '', n, n - shortPeople, shortPeople, tot(s => shortSum(s.store))]);
+  const shortLists = shortSorted.filter(s => shortOf(s.store).length).map(s => ({
+    title: `${s.store}（店長 ${mgr(s.store)}）缺額 ${shortOf(s.store).length} 人`,
+    names: shortOf(s.store).sort((x, y) => y.lastWeekShort - x.lastWeekShort)
+      .map(p => `${p.name}（缺 ${p.lastWeekShort} 次）`).join('、')
+  }));
+  const shortTitle = final ? '最後一週缺額（檔期已結束，無法再補）' : '上週缺額（本週還能補）';
+  const shortNote = final
+    ? `這是最後一週，沒練滿的次數已經無法再補。`
+    : `上週沒練滿的次數，只能在本週補，過了本週就補不回來。本週額度＝${cfg.perWeek} 次＋缺額，每天最多練 ${cfg.dailyMax} 次。`;
+  const shortListHtml = shortLists.length
+    ? shortLists.map(l => `<p style="margin:4px 0"><b>${_expEsc(l.title)}</b><br>${_expEsc(l.names)}</p>`).join('')
+    : '<p style="color:#15803d">上週全員練滿，沒有缺額。</p>';
+  const shortListText = shortLists.length ? shortLists.map(l => `${l.title}\n${l.names}`).join('\n\n') : '上週全員練滿，沒有缺額。';
+
+  // （二）整體進度總覽：累計到寄信當下
   const behindOf = s => d.people.filter(p => p.store === s && p.expected > 0 && !p.onTrack);
   const rate = s => s.headcount ? Math.round(s.onTrack / s.headcount * 100) : 0;
-  const head = ['門市', '店長', '人數', '上週正式練習', '上週自主練習', '累計人均完成', '達標率', '落後人數', '全部練完'];
+  const head = ['門市', '店長', '人數', '上週正式練習', '上週自主練習', '累計人均完成', '達標率', '累計落後人數', '全部練完'];
   const sorted = d.stores.slice().sort((x, y) => rate(x) - rate(y) || behindOf(y.store).length - behindOf(x.store).length);
   const rows = sorted.map(s => [
     (s.expected > 0 && s.avgDone < s.expected ? '⚠ ' : '') + s.store, mgr(s.store), s.headcount, s.periodFormal, s.periodSelf,
     `${s.avgDone} / ${s.target}`, s.expected ? `${rate(s)}%（${s.onTrack}/${s.headcount}）` : '—', behindOf(s.store).length, s.allDone]);
-  const tot = f => d.stores.reduce((x, s) => x + f(s), 0);
-  const n = tot(s => s.headcount);
   const behindAll = d.stores.reduce((x, s) => x + behindOf(s.store).length, 0);
   rows.push(['合計', '', n, tot(s => s.periodFormal), tot(s => s.periodSelf), '',
     n && expectedNow ? `${Math.round(tot(s => s.onTrack) / n * 100)}%（${tot(s => s.onTrack)}/${n}）` : '—', behindAll, tot(s => s.allDone)]);
 
-  // 落後名單：逐店列出（落後多的在前），全員達標的店合併成一行
-  const lists = sorted.filter(s => behindOf(s.store).length).map(s => ({
-    title: `${s.store}（店長 ${mgr(s.store)}）落後 ${behindOf(s.store).length} 人`,
-    names: behindOf(s.store).sort((x, y) => y.behind - x.behind).map(p => `${p.name}（落後 ${p.behind} 次）`).join('、')
-  }));
-  const okStores = sorted.filter(s => s.expected > 0 && !behindOf(s.store).length).map(s => s.store);
-
-  const intro = `各位好：以下是 AI 門市對練第 ${per.weekNo} 週（${range}）各門市進度，依達標率由低到高排列。`
+  const intro = `各位好：以下是 AI 門市對練第 ${per.weekNo} 週（${range}）的進度。上半部是上週沒練滿、${final ? '已無法再補' : '本週還能補'}的同仁，請協助提醒；下半部是到目前為止的整體進度。`
     + (final ? `這是最後一週（共 ${cfg.totalWeeks} 週）。` : `檔期共 ${cfg.totalWeeks} 週。`);
-  const rule = `進度怎麼算：每週練 ${cfg.perWeek} 次、每個品項練 ${cfg.perItem} 次；「達標」＝累計完成次數 ≥ 每週 ${cfg.perWeek} 次 × 已過週數（目前應完成 ${expectedNow} 次）。上一週沒練滿的次數，可以在這一週補。「上週」欄只算 ${range} 的練習，累計與達標算到寄信當下。`;
-  const listHtml = lists.length
-    ? lists.map(l => `<p style="margin:4px 0"><b>${_expEsc(l.title)}</b><br>${_expEsc(l.names)}</p>`).join('')
-    : '<p>目前沒有落後的同仁。</p>';
-  const listText = lists.length ? lists.map(l => `${l.title}\n${l.names}`).join('\n\n') : '目前沒有落後的同仁。';
-  const okLine = okStores.length ? `全員達標：${okStores.join('、')}` : '';
+  const rule = `進度怎麼算：每週練 ${cfg.perWeek} 次、每個品項練 ${cfg.perItem} 次；「達標」＝累計完成次數 ≥ 每週 ${cfg.perWeek} 次 × 已過週數（目前應完成 ${expectedNow} 次）。「上週」只算 ${range} 的練習，累計與達標算到寄信當下。累計落後裡包含更早、已經補不回來的次數，催人請看上半部的缺額名單。`;
 
   return {
     label, weekNo: per.weekNo, final,
     to: cfg0.weeklyTo.ok, cc: cfg0.weeklyCc.ok,
     bad: cfg0.weeklyTo.bad.map(s => '週報收件格式錯誤：' + s).concat(cfg0.weeklyCc.bad.map(s => '週報副本格式錯誤：' + s)),
     subject: `【良興雲端學院】AI 門市對練週報｜第 ${per.weekNo} 週各店進度（${range}）`,
-    html: `<p>${_expEsc(intro)}</p>${_expHtmlTable(head, rows)}<p style="font-size:13px">⚠＝門市人均完成低於應有進度。</p>`
-      + `<h3 style="margin:12px 0 4px">落後同仁名單</h3>${listHtml}${okLine ? `<p style="color:#15803d">${_expEsc(okLine)}</p>` : ''}`
+    html: `<p>${_expEsc(intro)}</p>`
+      + `<h3 style="margin:12px 0 4px">一、${_expEsc(shortTitle)}</h3>${_expHtmlTable(shortHead, shortRows)}`
+      + `<p style="font-size:13px">${_expEsc(shortNote)}</p>${shortListHtml}`
+      + `<h3 style="margin:16px 0 4px">二、整體進度總覽（累計到寄信當下）</h3>${_expHtmlTable(head, rows)}`
+      + `<p style="font-size:13px">依達標率由低到高排列。⚠＝門市人均完成低於應有進度。</p>`
       + `<p style="color:#64748b;font-size:13px">${_expEsc(rule)}</p>`
       + `<p>即時進度：<a href="${url}">良興雲端學院</a> → 主管審核中心 → AI 對練進度</p>`
       + '<p style="color:#94a3b8;font-size:12px">本信由系統每週一自動寄出。</p>',
-    text: `${intro}\n\n${_expTextTable(head, rows)}\n\n⚠＝門市人均完成低於應有進度。\n\n【落後同仁名單】\n${listText}${okLine ? '\n\n' + okLine : ''}\n\n${rule}\n即時進度：${url}`
+    text: `${intro}\n\n【一、${shortTitle}】\n${_expTextTable(shortHead, shortRows)}\n${shortNote}\n\n${shortListText}`
+      + `\n\n【二、整體進度總覽（累計到寄信當下）】\n${_expTextTable(head, rows)}\n依達標率由低到高排列。⚠＝門市人均完成低於應有進度。\n\n${rule}\n即時進度：${url}`
   };
 }
 

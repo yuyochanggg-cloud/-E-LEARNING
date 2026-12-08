@@ -819,7 +819,7 @@ function stagingCheckWeeklyReport() {
       check('收件人：正本／副本分開', rep.to.join() === 'to1@example.com,to2@example.com' && rep.cc.join() === 'cc1@example.com,cc2@example.com');
       check('格式錯誤有列出', rep.bad.some(x => x.indexOf('not-an-email') !== -1));
       check('主旨含第 2 週', rep.subject.indexOf('第 2 週') !== -1, rep.subject);
-      check('內容有店長欄、落後人數、落後名單', ['店長', '落後人數', '落後同仁名單', '上週正式練習'].every(k => rep.html.indexOf(k) !== -1));
+      check('內容有缺額區（在上）與整體總覽（在下）', ['店長', '缺額人數', '缺額合計次數', '累計落後人數', '上週正式練習'].every(k => rep.html.indexOf(k) !== -1) && rep.html.indexOf('缺額人數') < rep.html.indexOf('整體進度總覽') && rep.html.indexOf('落後同仁名單') === -1);
       Logger.log('--- 週報純文字內容 ---\n' + rep.text);
     }
 
