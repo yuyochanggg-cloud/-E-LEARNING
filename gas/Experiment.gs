@@ -23,7 +23,7 @@
 //   實驗_調整紀錄   工號 | 新門市 | 原因 | 原門市 | 處理時間 | 處理人
 //   實驗_作答紀錄   作答時間 | 工號 | 姓名 | 門市 | 階段 | 卷別 | 題號 | 子類 | 作答 | 正解 | 是否答對
 //   實驗_練習紀錄   回報時間 | 工號 | 姓名 | 門市 | 週次 | 類型 | 類別 | 品項編號 | 品項名稱 | 備註
-//   實驗_月報紀錄   寄送時間 | 模式 | 統計區間 | 對象 | 收件人 | 結果   （每月 25 號月報，程式自動寫）
+//   實驗_月報紀錄   寄送時間 | 模式 | 統計區間 | 對象 | 收件人 | 結果   （每月 25 號月報＋每週一週報，程式自動寫）
 //
 // 店長／督導看進度：Users.Role＝manager 只看自己部門；supervisor（督導，唯讀）看全部門市；admin 看全部。
 // ============================================================
@@ -276,7 +276,17 @@ function _expConfig() {
   const ccRaw = String(map['月報副本'] || '').split(/[,，、;；\s]+/).map(s => s.trim()).filter(Boolean);
   const reportCc = ccRaw.filter(_isValidEmail);
   const reportCcBad = ccRaw.filter(s => !_isValidEmail(s));
-  return { start, end, totalWeeks, perItem, dailyMax, perWeek, botUrl, reportMode, reportCc, reportCcBad };
+  // 週報（每週一）：收件人直接填在設定表，不看角色。只有明確填「正式」才寄出
+  const weeklyMode = String(map['週報寄送'] || '').trim() === '正式' ? '正式' : '測試';
+  const weeklyTo = _expEmailList(map['週報收件']);
+  const weeklyCc = _expEmailList(map['週報副本']);
+  return { start, end, totalWeeks, perItem, dailyMax, perWeek, botUrl, reportMode, reportCc, reportCcBad, weeklyMode, weeklyTo, weeklyCc };
+}
+
+// 設定表裡的信箱清單：逗號、頓號、分號或空白分隔 → { ok:[格式正確], bad:[格式錯誤] }
+function _expEmailList(raw) {
+  const list = String(raw || '').split(/[,，、;；\s]+/).map(s => s.trim()).filter(Boolean);
+  return { ok: list.filter(_isValidEmail), bad: list.filter(s => !_isValidEmail(s)) };
 }
 
 function _expWeekNo(start, when) {
@@ -1397,4 +1407,151 @@ function setupMonthlyReportTrigger() {
   });
   ScriptApp.newTrigger('sendMonthlyPracticeReport').timeBased().onMonthDay(25).atHour(8).inTimezone('Asia/Taipei').create();
   Logger.log('✅ 已建立每月 25 號 08:00 的 AI 門市對練月報排程（實際寄送時間約 8～9 點）');
+}
+
+// ---------- 週報（每週一，給督導與專案負責人盯各店進度） ----------
+// 收件人＝「實驗_設定」的「週報收件」（正本）與「週報副本」（CC），不看角色。
+// 統計區間＝最近一個已結束的檔期週（檔期從開始日起每 7 天一週）。
+
+const EXP_WEEK_MS = 7 * 86400000;
+
+// 回傳最近一個已結束的週 { weekNo, from, to }；第 1 週還沒結束、或檔期結束超過一週 → { skip }
+function _expWeeklyPeriod(cfg, now) {
+  if (!cfg.start) return { skip: '「實驗_設定」沒有開始日期' };
+  if (cfg.end && now.getTime() >= cfg.end.getTime() + EXP_WEEK_MS) return { skip: '檔期已結束' };
+  const done = Math.min(Math.floor((now.getTime() - cfg.start.getTime()) / EXP_WEEK_MS), cfg.totalWeeks);
+  if (done < 1) return { skip: '第 1 週還沒結束' };
+  const to = new Date(cfg.start.getTime() + done * EXP_WEEK_MS);
+  return { weekNo: done, from: new Date(to.getTime() - EXP_WEEK_MS), to };
+}
+
+// 組出週報（不寄）。回傳 { skip } 或 { label, weekNo, final, to:[], cc:[], bad:[], subject, html, text }
+function _expBuildWeekly(now) {
+  const cfg0 = _expConfig();
+  const per = _expWeeklyPeriod(cfg0, now);
+  if (per.skip) return per;
+  const d = _expTeamData(now, per.from, per.to);
+  const cfg = d.cfg;
+  const range = `${_fmtDay(per.from)}–${_fmtDay(new Date(per.to.getTime() - 1))}`;
+  const label = `週報 第${per.weekNo}週 ${range}`;
+  const final = per.weekNo >= cfg.totalWeeks;
+  const url = PropertiesService.getScriptProperties().getProperty('APP_URL') || EXP_APP_URL_DEFAULT;
+
+  // 店長：該門市 role=manager（可能不只一位）
+  const u = _readSheet(getSheet(SHEET_NAMES.USERS));
+  const managers = {};
+  for (let i = 1; i < u.rows.length; i++) {
+    if (String(u.rows[i][u.cols.Role] || '').toLowerCase() !== 'manager') continue;
+    const dept = String(u.rows[i][u.cols.Department] || '').trim();
+    (managers[dept] = managers[dept] || []).push(String(u.rows[i][u.cols.Name] || ''));
+  }
+  const mgr = s => (managers[s] || []).join('、') || '（未設定）';
+
+  const expectedNow = d.stores.length ? d.stores[0].expected : 0;
+  const behindOf = s => d.people.filter(p => p.store === s && p.expected > 0 && !p.onTrack);
+  const rate = s => s.headcount ? Math.round(s.onTrack / s.headcount * 100) : 0;
+  const head = ['門市', '店長', '人數', '上週正式練習', '上週自主練習', '累計人均完成', '達標率', '落後人數', '全部練完'];
+  const sorted = d.stores.slice().sort((x, y) => rate(x) - rate(y) || behindOf(y.store).length - behindOf(x.store).length);
+  const rows = sorted.map(s => [
+    (s.expected > 0 && s.avgDone < s.expected ? '⚠ ' : '') + s.store, mgr(s.store), s.headcount, s.periodFormal, s.periodSelf,
+    `${s.avgDone} / ${s.target}`, s.expected ? `${rate(s)}%（${s.onTrack}/${s.headcount}）` : '—', behindOf(s.store).length, s.allDone]);
+  const tot = f => d.stores.reduce((x, s) => x + f(s), 0);
+  const n = tot(s => s.headcount);
+  const behindAll = d.stores.reduce((x, s) => x + behindOf(s.store).length, 0);
+  rows.push(['合計', '', n, tot(s => s.periodFormal), tot(s => s.periodSelf), '',
+    n && expectedNow ? `${Math.round(tot(s => s.onTrack) / n * 100)}%（${tot(s => s.onTrack)}/${n}）` : '—', behindAll, tot(s => s.allDone)]);
+
+  // 落後名單：逐店列出（落後多的在前），全員達標的店合併成一行
+  const lists = sorted.filter(s => behindOf(s.store).length).map(s => ({
+    title: `${s.store}（店長 ${mgr(s.store)}）落後 ${behindOf(s.store).length} 人`,
+    names: behindOf(s.store).sort((x, y) => y.behind - x.behind).map(p => `${p.name}（落後 ${p.behind} 次）`).join('、')
+  }));
+  const okStores = sorted.filter(s => s.expected > 0 && !behindOf(s.store).length).map(s => s.store);
+
+  const intro = `各位好：以下是 AI 門市對練第 ${per.weekNo} 週（${range}）各門市進度，依達標率由低到高排列。`
+    + (final ? `這是最後一週（共 ${cfg.totalWeeks} 週）。` : `檔期共 ${cfg.totalWeeks} 週。`);
+  const rule = `進度怎麼算：每週練 ${cfg.perWeek} 次、每個品項練 ${cfg.perItem} 次；「達標」＝累計完成次數 ≥ 每週 ${cfg.perWeek} 次 × 已過週數（目前應完成 ${expectedNow} 次）。上一週沒練滿的次數，可以在這一週補。「上週」欄只算 ${range} 的練習，累計與達標算到寄信當下。`;
+  const listHtml = lists.length
+    ? lists.map(l => `<p style="margin:4px 0"><b>${_expEsc(l.title)}</b><br>${_expEsc(l.names)}</p>`).join('')
+    : '<p>目前沒有落後的同仁。</p>';
+  const listText = lists.length ? lists.map(l => `${l.title}\n${l.names}`).join('\n\n') : '目前沒有落後的同仁。';
+  const okLine = okStores.length ? `全員達標：${okStores.join('、')}` : '';
+
+  return {
+    label, weekNo: per.weekNo, final,
+    to: cfg0.weeklyTo.ok, cc: cfg0.weeklyCc.ok,
+    bad: cfg0.weeklyTo.bad.map(s => '週報收件格式錯誤：' + s).concat(cfg0.weeklyCc.bad.map(s => '週報副本格式錯誤：' + s)),
+    subject: `【良興雲端學院】AI 門市對練週報｜第 ${per.weekNo} 週各店進度（${range}）`,
+    html: `<p>${_expEsc(intro)}</p>${_expHtmlTable(head, rows)}<p style="font-size:13px">⚠＝門市人均完成低於應有進度。</p>`
+      + `<h3 style="margin:12px 0 4px">落後同仁名單</h3>${listHtml}${okLine ? `<p style="color:#15803d">${_expEsc(okLine)}</p>` : ''}`
+      + `<p style="color:#64748b;font-size:13px">${_expEsc(rule)}</p>`
+      + `<p>即時進度：<a href="${url}">良興雲端學院</a> → 主管審核中心 → AI 對練進度</p>`
+      + '<p style="color:#94a3b8;font-size:12px">本信由系統每週一自動寄出。</p>',
+    text: `${intro}\n\n${_expTextTable(head, rows)}\n\n⚠＝門市人均完成低於應有進度。\n\n【落後同仁名單】\n${listText}${okLine ? '\n\n' + okLine : ''}\n\n${rule}\n即時進度：${url}`
+  };
+}
+
+// mode：'正式'＝寄給週報收件（正本）＋週報副本（CC）；'測試'＝只寄給執行者自己，信裡註明正本與副本
+function _expSendWeekly(now, mode) {
+  const rep = _expBuildWeekly(now);
+  if (rep.skip) { Logger.log('略過週報：' + rep.skip); return rep; }
+  if (mode === '正式' && _expReportAlreadySent(rep.label)) {
+    Logger.log('略過週報：' + rep.label + ' 已經寄過');
+    return { skip: '這一週已經寄過', label: rep.label };
+  }
+  const who = `正本：${rep.to.join('、') || '（沒填）'}｜副本：${rep.cc.join('、') || '（沒填）'}` + (rep.bad.length ? '｜' + rep.bad.join('、') : '');
+  const base = { '寄送時間': now, '模式': mode, '統計區間': rep.label, '對象': '週報' };
+  let row;
+  if (mode === '測試') {
+    const me = _myEmail();
+    if (!me) throw new Error('取不到執行者信箱，無法寄預覽');
+    const note = '目前「實驗_設定」的「週報寄送」是「測試」，這封只寄給你。改成「正式」後，每週一會寄給下列收件人：' + who;
+    _sendMail({
+      to: me, subject: `【週報預覽｜測試模式】${rep.subject.replace('【良興雲端學院】', '')}`,
+      body: note + '\n\n-----\n\n' + rep.text,
+      htmlBody: `<p style="color:#b45309">${_expEsc(note)}</p><hr>${rep.html}`
+    });
+    row = Object.assign({ '收件人': me, '結果': '成功（預覽）' }, base);
+  } else if (!rep.to.length) {
+    row = Object.assign({ '收件人': who, '結果': '沒有可寄的信箱（請填「週報收件」）' }, base);
+  } else {
+    try {
+      _sendMail(Object.assign({ to: rep.to.join(','), subject: rep.subject, body: rep.text, htmlBody: rep.html },
+        rep.cc.length ? { cc: rep.cc.join(',') } : {}));
+      row = Object.assign({ '收件人': who, '結果': '成功' + (rep.bad.length ? '；' + rep.bad.join('、') : '') }, base);
+    } catch (e) {
+      row = Object.assign({ '收件人': who, '結果': '失敗：' + e.message }, base);
+    }
+  }
+  _expReportLog([row]);
+  Logger.log(`✅ 週報（${mode}）${rep.label}：${row['結果']}｜${who}`);
+  return rep;
+}
+
+// 排程呼叫：每週一早上寄上一週
+function sendWeeklyPracticeReport() {
+  _expSendWeekly(new Date(), _expConfig().weeklyMode);
+}
+
+// 手動預覽（編輯器執行）：最近一個已結束的週，不管開關，一律只寄給執行者自己
+function previewWeeklyPracticeReport() {
+  _expSendWeekly(new Date(), '測試');
+}
+
+// 一次設定週報：「實驗_設定」補上沒有的三列（週報寄送＝測試、週報收件、週報副本空白），並建立每週一 08:00（台北）排程。
+// 重跑會先刪掉舊排程，已存在的設定列不動。收件人不寫在程式裡（repo 公開），請到設定表填。
+function setupWeeklyReport() {
+  const cfg = getSheet(EXP_SHEETS.CONFIG);
+  if (!cfg) throw new Error('找不到「' + EXP_SHEETS.CONFIG + '」');
+  const keys = cfg.getRange(1, 1, cfg.getLastRow(), 1).getValues().map(r => String(r[0]).trim());
+  [['週報寄送', '測試'], ['週報收件', ''], ['週報副本', '']].forEach(kv => {
+    if (keys.indexOf(kv[0]) === -1) cfg.getRange(cfg.getLastRow() + 1, 1, 1, 2).setValues([kv]);
+  });
+  delete _EXP_MEMO[EXP_SHEETS.CONFIG];
+  CacheService.getScriptCache().remove(_expCacheKey(EXP_SHEETS.CONFIG));
+  ScriptApp.getProjectTriggers().forEach(t => {
+    if (t.getHandlerFunction() === 'sendWeeklyPracticeReport') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('sendWeeklyPracticeReport').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(8).inTimezone('Asia/Taipei').create();
+  Logger.log('✅ 週報設定完成：已建立每週一 08:00 排程（實際約 8～9 點寄出）。請到「實驗_設定」填「週報收件」「週報副本」，確認預覽後把「週報寄送」改成「正式」');
 }

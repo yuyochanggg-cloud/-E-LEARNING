@@ -776,6 +776,75 @@ function stagingCheckFormulaInjection() {
   Logger.log(results.some(x => x.indexOf('FAIL') === 0) ? '❌ 有失敗項目' : `✅ 全部 ${results.length} 項通過`);
 }
 
+// 週報驗證（只限 staging，2026/12/08）：週次切分、內容、正式寄送（staging 改寄且拿掉副本）、不重寄。
+// 設定填假信箱、測完一律還原；寄出 2 封到 STAGING_MAIL_TO（預覽＋正式）；測試寫的紀錄列刪掉。
+function stagingCheckWeeklyReport() {
+  _assertStagingSpreadsheet();
+  const results = [];
+  const check = (name, ok, extra) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${extra ? '：' + extra : ''}`);
+  const D = 86400000;
+
+  // 1. 週次切分（純計算）
+  const s = new Date('2026-11-30T00:00:00+08:00');
+  const c = { start: s, totalWeeks: 8, end: new Date(s.getTime() + 56 * D) };
+  const at = (days, h) => new Date(s.getTime() + days * D + (h || 0) * 3600000);
+  check('第 1 週沒結束 → 略過', !!_expWeeklyPeriod(c, at(6, 23)).skip);
+  const w1 = _expWeeklyPeriod(c, at(7, 8));
+  check('12/7 08:00 → 第 1 週 11/30–12/6', w1.weekNo === 1 && w1.from.getTime() === s.getTime() && w1.to.getTime() === at(7).getTime(), JSON.stringify(w1));
+  const w2 = _expWeeklyPeriod(c, at(14, 8));
+  check('12/14 08:00 → 第 2 週', w2.weekNo === 2 && _fmtDay(w2.from) === _fmtDay(at(7)), JSON.stringify(w2));
+  const w8 = _expWeeklyPeriod(c, at(56, 8));
+  check('1/25 08:00 → 第 8 週（最後一週）', w8.weekNo === 8, JSON.stringify(w8));
+  check('檔期結束超過一週 → 略過', !!_expWeeklyPeriod(c, at(63, 8)).skip);
+
+  // 2. 設定（假信箱，測完還原）
+  const keys = ['週報寄送', '週報收件', '週報副本'];
+  const cfgRead = () => { const r = _expRead(EXP_SHEETS.CONFIG, true), m = {}; for (let i = 1; i < r.rows.length; i++) m[String(r.rows[i][r.cols['項目']]).trim()] = r.rows[i][r.cols['值']]; return m; };
+  const before = cfgRead();
+  const log0 = getSheet(EXP_SHEETS.REPORT_LOG) ? getSheet(EXP_SHEETS.REPORT_LOG).getLastRow() : 0;
+  try {
+    _stagingSetConfig('週報收件', 'to1@example.com, to2@example.com');
+    _stagingSetConfig('週報副本', 'cc1@example.com、cc2@example.com、not-an-email');
+    _stagingSetConfig('週報寄送', '正式');
+    SpreadsheetApp.flush();
+    _EXP_MEMO = {};
+    const cfg = _expConfig();
+    check('設定讀取：正本 2、副本 2、格式錯 1、正式', cfg.weeklyTo.ok.length === 2 && cfg.weeklyCc.ok.length === 2 && cfg.weeklyCc.bad[0] === 'not-an-email' && cfg.weeklyMode === '正式');
+
+    // 3. 內容：用 staging 開始日後第 2 週週一 08:00 組信
+    const now = new Date(cfg.start.getTime() + 14 * D + 8 * 3600000);
+    const rep = _expBuildWeekly(now);
+    check('組信成功', !rep.skip, rep.skip);
+    if (!rep.skip) {
+      check('收件人：正本／副本分開', rep.to.join() === 'to1@example.com,to2@example.com' && rep.cc.join() === 'cc1@example.com,cc2@example.com');
+      check('格式錯誤有列出', rep.bad.some(x => x.indexOf('not-an-email') !== -1));
+      check('主旨含第 2 週', rep.subject.indexOf('第 2 週') !== -1, rep.subject);
+      check('內容有店長欄、落後人數、落後名單', ['店長', '落後人數', '落後同仁名單', '上週正式練習'].every(k => rep.html.indexOf(k) !== -1));
+      Logger.log('--- 週報純文字內容 ---\n' + rep.text);
+    }
+
+    // 4. 寄送：預覽（測試）＋正式；正式第二次要略過
+    _expSendWeekly(now, '測試');
+    const r1 = _expSendWeekly(now, '正式');
+    check('正式寄送成功', !r1.skip, r1.skip);
+    const lg = _expRead(EXP_SHEETS.REPORT_LOG, true);
+    const last = lg.rows[lg.rows.length - 1];
+    check('寄送紀錄：正本副本都記下、成功', String(last[lg.cols['收件人']]).indexOf('副本：cc1@example.com') !== -1 && String(last[lg.cols['結果']]).indexOf('成功') === 0, String(last[lg.cols['收件人']]) + ' / ' + last[lg.cols['結果']]);
+    const r2 = _expSendWeekly(now, '正式');
+    check('同一週正式不重寄', r2.skip === '這一週已經寄過', r2.skip);
+  } finally {
+    keys.forEach(k => _stagingSetConfig(k, before[k] !== undefined ? before[k] : (k === '週報寄送' ? '測試' : '')));
+    const sh = getSheet(EXP_SHEETS.REPORT_LOG);
+    if (sh && sh.getLastRow() > log0) sh.deleteRows(log0 + 1, sh.getLastRow() - log0);
+    SpreadsheetApp.flush();
+    _EXP_MEMO = {};
+  }
+  const after = cfgRead();
+  check('設定已還原', keys.every(k => String(after[k] || '') === String(before[k] !== undefined ? before[k] : (k === '週報寄送' ? '測試' : ''))));
+  Logger.log(results.join('\n'));
+  Logger.log(results.some(x => x.indexOf('FAIL') === 0) ? '❌ 有失敗項目' : `✅ 全部 ${results.length} 項通過`);
+}
+
 // 密碼雜湊驗證（只限 staging，2026/11/26）：用暫時帳號 T9PW 走完「HR 打明碼 → 登入 → 轉雜湊 → 登入 → 改密碼（可同舊）→ HR 重設」，
 // 只轉 T9PW 這一列（不動其他測試帳號的密碼），測完刪掉。
 function stagingCheckPasswordHash() {

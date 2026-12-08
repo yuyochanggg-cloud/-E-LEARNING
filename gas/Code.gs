@@ -122,7 +122,9 @@ function _sendMail(opts) {
     Logger.log('[staging] 沒設定 STAGING_MAIL_TO，略過寄信：' + opts.subject);
     return;
   }
-  const notice = `（測試環境改寄。原收件人：${opts.to}）`;
+  const notice = `（測試環境改寄。原收件人：${opts.to}${opts.cc ? `；原副本：${opts.cc}` : ''}${opts.bcc ? `；原密件副本：${opts.bcc}` : ''}）`;
+  opts = Object.assign({}, opts);
+  delete opts.cc; delete opts.bcc; // 副本也不能寄到真人
   MailApp.sendEmail(Object.assign({}, opts, {
     to: to,
     subject: '[測試環境] ' + opts.subject,
