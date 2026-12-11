@@ -608,7 +608,7 @@ function replaceTestItemsFromSeed() {
 // 本機 staging 前端把憑證放進 localStorage 就能以該身分進站，不需要輸入密碼。
 function stagingIssueTokens() {
   _assertStagingSpreadsheet();
-  ['T0001', 'T0002', 'T0003', 'T0006', 'V-SC-E', 'V-SC-M', 'V-SUP'].forEach(id => {
+  ['T0001', 'T0002', 'T0003', 'T0004', 'T0006', 'V-SC-E', 'V-SC-M', 'V-SUP'].forEach(id => {
     const u = _getUserInfo(id);
     Logger.log(`${id} ${u ? u.role : '?'} TOKEN=${_generateSessionToken(id)}`);
   });
@@ -847,6 +847,65 @@ function stagingCheckWeeklyReport() {
 
 // 密碼雜湊驗證（只限 staging，2026/11/26）：用暫時帳號 T9PW 走完「HR 打明碼 → 登入 → 轉雜湊 → 登入 → 改密碼（可同舊）→ HR 重設」，
 // 只轉 T9PW 這一列（不動其他測試帳號的密碼），測完刪掉。
+// 排除參與者（工時少不參加）：用「實驗_調整紀錄」把新門市填「不參加」→ applyParticipantAdjustments。
+// stagingExcludeDemo：把 T0004 排除並檢查；排除狀態會留著，方便登入員工端看畫面。看完執行 stagingExcludeRestore 還原。
+const STG_EXCLUDE_UID = 'T0004';
+const STG_EXCLUDE_TAG = 'STAGING測試：工時少不參加';
+function stagingExcludeDemo() {
+  _assertStagingSpreadsheet();
+  const uid = STG_EXCLUDE_UID;
+  const results = [];
+  const check = (name, ok, extra) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${extra ? '：' + extra : ''}`);
+  const fresh = () => { _EXP_MEMO = {}; expClearCache(); };
+  fresh();
+  const ppl0 = _expRead(EXP_SHEETS.PEOPLE, true);
+  let orig = '';
+  for (let i = 1; i < ppl0.rows.length; i++) if (String(ppl0.rows[i][ppl0.cols['工號']]).trim() === uid) orig = String(ppl0.rows[i][ppl0.cols['門市']] || '').trim();
+  if (!orig) { snapshotParticipants(); fresh(); }
+  const c0 = _expContext(uid);
+  const inTeam0 = _expTeamData(new Date()).people.some(p => p.uid === uid);
+  Logger.log(`排除前：門市 ${c0.store}、品項 ${c0.items.length}、本期任務 ${c0.hasTask}、在主管進度名單 ${inTeam0}`);
+  check('排除前：在實驗門市、有派品項、在主管名單', !!c0.store && c0.store !== '不參加' && c0.items.length > 0 && inTeam0, c0.store);
+
+  _expAppend(EXP_SHEETS.ADJUST, [{ '工號': uid, '新門市': '不參加', '原因': STG_EXCLUDE_TAG }]);
+  applyParticipantAdjustments();
+  fresh();
+
+  const adj = _expRead(EXP_SHEETS.ADJUST, true);
+  const last = adj.rows[adj.rows.length - 1];
+  check('調整紀錄補上原門市、處理時間、處理人', String(last[adj.cols['原門市']]).trim() === c0.store && !!last[adj.cols['處理時間']] && !!last[adj.cols['處理人']], String(last[adj.cols['原門市']]));
+  const c1 = _expContext(uid);
+  check('員工端：門市＝不參加、沒有品項、沒有本期任務', c1.store === '不參加' && c1.items.length === 0 && !c1.hasTask, `${c1.store}／${c1.items.length}／${c1.hasTask}`);
+  const team = _expTeamData(new Date());
+  check('主管進度與週報統計：不在名單', !team.people.some(p => p.uid === uid));
+  check('門市人數少 1（其他人不受影響）', !team.stores.some(s => s.store === '不參加'));
+  const rep = _expBuildWeekly(new Date(new Date().getTime() + 14 * 86400000));
+  if (!rep.skip) check('週報內容不含此人', rep.html.indexOf(c0.user ? c0.user.name : '測試中壢店員') === -1);
+  const pr = _expRead(EXP_SHEETS.PRACTICE, true);
+  Logger.log(`練習紀錄共 ${pr.rows.length - 1} 列（排除不刪紀錄）`);
+
+  Logger.log(results.join('\n'));
+  Logger.log(results.every(r => r.indexOf('PASS') === 0) ? `✅ 全部 ${results.length} 項通過。${uid} 目前是「不參加」，看完畫面請執行 stagingExcludeRestore` : '❌ 有項目失敗');
+}
+
+function stagingExcludeRestore() {
+  _assertStagingSpreadsheet();
+  const adj = _expRead(EXP_SHEETS.ADJUST, true);
+  let orig = '';
+  for (let i = adj.rows.length - 1; i >= 1; i--) {
+    if (String(adj.rows[i][adj.cols['原因']]) !== STG_EXCLUDE_TAG) continue;
+    if (!orig) orig = String(adj.rows[i][adj.cols['原門市']] || '').trim();
+    adj.sheet.deleteRow(i + 1);
+  }
+  if (!orig) { Logger.log('沒有找到測試排除紀錄，不用還原'); return; }
+  const ppl = _expRead(EXP_SHEETS.PEOPLE, true);
+  for (let i = 1; i < ppl.rows.length; i++) {
+    if (String(ppl.rows[i][ppl.cols['工號']]).trim() === STG_EXCLUDE_UID) ppl.sheet.getRange(i + 1, ppl.cols['門市'] + 1).setValue(orig);
+  }
+  _EXP_MEMO = {}; expClearCache();
+  Logger.log(`✅ 已還原：${STG_EXCLUDE_UID} 門市＝${orig}，${_expContext(STG_EXCLUDE_UID).items.length} 個品項；測試調整紀錄已刪除`);
+}
+
 function stagingCheckPasswordHash() {
   _assertStagingSpreadsheet();
   const results = [];
