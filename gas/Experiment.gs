@@ -1361,7 +1361,10 @@ function _expSendReport(now, from, to, mode) {
   if (mode === '測試') {
     const me = _myEmail();
     if (!me) throw new Error('取不到執行者信箱，無法寄預覽');
-    const note = '目前「實驗_設定」的「月報寄送」是「測試」，以下內容沒有寄給店長與督導。改成「正式」後，每月 25 號會依下列收件人分別寄出。';
+    // 預覽信開頭照「實驗_設定」實際值寫（手動預覽時設定可能已是正式）
+    const note = _expConfig().reportMode === '正式'
+      ? '這是預覽，只寄給你。「實驗_設定」的「月報寄送」目前是「正式」，每月 25 號會依下列收件人分別寄出。'
+      : '目前「實驗_設定」的「月報寄送」是「測試」，以下內容沒有寄給店長與督導。改成「正式」後，每月 25 號會依下列收件人分別寄出。';
     const who = m => (m.to.join('、') || '（沒有可寄的信箱）') + (m.noEmail.length ? '｜沒填信箱：' + m.noEmail.join('、') : '');
     _sendMail({
       to: me, subject: `【月報預覽｜測試模式】AI 門市對練${rep.final ? '整期總結' : '月報'}（${rep.label}）`,
@@ -1525,7 +1528,10 @@ function _expSendWeekly(now, mode) {
   if (mode === '測試') {
     const me = _myEmail();
     if (!me) throw new Error('取不到執行者信箱，無法寄預覽');
-    const note = '目前「實驗_設定」的「週報寄送」是「測試」，這封只寄給你。改成「正式」後，每週一會寄給下列收件人：' + who;
+    // 預覽信開頭照「實驗_設定」實際值寫（手動預覽時設定可能已是正式）
+    const note = (_expConfig().weeklyMode === '正式'
+      ? '這是預覽，只寄給你。「實驗_設定」的「週報寄送」目前是「正式」，每週一 08:00 會寄給下列收件人：'
+      : '目前「實驗_設定」的「週報寄送」是「測試」，這封只寄給你。改成「正式」後，每週一會寄給下列收件人：') + who;
     _sendMail({
       to: me, subject: `【週報預覽｜測試模式】${rep.subject.replace('【良興雲端學院】', '')}`,
       body: note + '\n\n-----\n\n' + rep.text,
